@@ -16,6 +16,7 @@ from backend.analytics import (
     build_sector_summaries,
     compute_company_metrics,
     compute_portfolio_analytics,
+    filter_current_year_quarters,
 )
 from backend.sync import sync_manager, sync_single_company
 
@@ -45,7 +46,11 @@ def on_startup() -> None:
 def _load_enriched_dataset() -> Dict[str, Any]:
     companies = db.get_all_companies()
     all_fin = db.get_all_financials()
-    metrics_list = [compute_company_metrics(c, all_fin.get(c["ticker"], [])) for c in companies]
+    all_q = db.get_all_quarterly_financials()
+    metrics_list = [
+        compute_company_metrics(c, all_fin.get(c["ticker"], []), all_q.get(c["ticker"], []))
+        for c in companies
+    ]
     sectors = build_sector_summaries(metrics_list)
     sector_map = {s["sector"]: s for s in sectors}
 
@@ -186,7 +191,8 @@ def get_company_detail(ticker: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Company {ticker} not found")
 
     statements = db.get_company_financials(comp["ticker"])
-    metrics = compute_company_metrics(comp, statements)
+    q_statements = db.get_company_quarterly_financials(comp["ticker"])
+    metrics = compute_company_metrics(comp, statements, q_statements)
 
     # Sector benchmark
     data = _load_enriched_dataset()
@@ -201,9 +207,11 @@ def get_company_detail(ticker: str) -> Dict[str, Any]:
     ]
     peers.sort(key=lambda x: (x.get("market_cap") or 0, x.get("revenue") or 0), reverse=True)
 
-    # Keep latest 3 fiscal years for primary 3Y statement tables (plus full series for charts)
+    # Keep latest 3 fiscal years for primary 3Y statement tables + current-year 10-Q quarters
     ordered_stmts = sorted(statements, key=lambda s: s["fiscal_year"])
     last_3_stmts = ordered_stmts[-3:] if len(ordered_stmts) >= 3 else ordered_stmts
+    ordered_q = sorted(q_statements, key=lambda q: q["period_end"])
+    current_yr_q = filter_current_year_quarters(ordered_stmts, ordered_q)
 
     return {
         "company": metrics,
@@ -211,6 +219,8 @@ def get_company_detail(ticker: str) -> Dict[str, Any]:
         "sector_benchmark": sector_benchmark,
         "statements_3y": last_3_stmts,
         "statements_all": ordered_stmts,
+        "quarterly_current_year": current_yr_q,
+        "quarterly_recent": ordered_q[-4:],
         "peers": peers[:6],
     }
 
