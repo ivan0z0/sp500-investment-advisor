@@ -96,6 +96,44 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_fin_ticker_fy ON financial_statements(ticker, fiscal_year DESC);
 
+            CREATE TABLE IF NOT EXISTS quarterly_statements (
+                ticker TEXT NOT NULL,
+                period_end TEXT NOT NULL,
+                fiscal_year INTEGER NOT NULL,
+                fiscal_quarter TEXT NOT NULL,
+                filing_date TEXT,
+                form TEXT,
+                -- Income Statement (P&L)
+                revenue REAL,
+                cost_of_revenue REAL,
+                gross_profit REAL,
+                operating_expenses REAL,
+                operating_income REAL,
+                net_income REAL,
+                eps_diluted REAL,
+                ebitda REAL,
+                -- Balance Sheet
+                total_assets REAL,
+                current_assets REAL,
+                cash_and_equivalents REAL,
+                total_liabilities REAL,
+                current_liabilities REAL,
+                long_term_debt REAL,
+                total_debt REAL,
+                stockholders_equity REAL,
+                -- Cash Flow Statement
+                operating_cash_flow REAL,
+                capital_expenditures REAL,
+                free_cash_flow REAL,
+                investing_cash_flow REAL,
+                financing_cash_flow REAL,
+                dividends_paid REAL,
+                PRIMARY KEY (ticker, period_end),
+                FOREIGN KEY (ticker) REFERENCES companies(ticker) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_qfin_ticker_end ON quarterly_statements(ticker, period_end DESC);
+
             CREATE TABLE IF NOT EXISTS sync_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT
@@ -205,6 +243,87 @@ def upsert_financial_statements(ticker: str, statements: List[Dict[str, Any]], u
             """,
             (updated_at, ticker),
         )
+
+
+def upsert_quarterly_statements(ticker: str, statements: List[Dict[str, Any]]) -> None:
+    if not statements:
+        return
+    with get_conn() as conn:
+        for st in statements:
+            st_copy = dict(st)
+            st_copy["ticker"] = ticker
+            conn.execute(
+                """
+                INSERT INTO quarterly_statements (
+                    ticker, period_end, fiscal_year, fiscal_quarter, filing_date, form,
+                    revenue, cost_of_revenue, gross_profit, operating_expenses,
+                    operating_income, net_income, eps_diluted, ebitda,
+                    total_assets, current_assets, cash_and_equivalents,
+                    total_liabilities, current_liabilities, long_term_debt,
+                    total_debt, stockholders_equity,
+                    operating_cash_flow, capital_expenditures, free_cash_flow,
+                    investing_cash_flow, financing_cash_flow, dividends_paid
+                ) VALUES (
+                    :ticker, :period_end, :fiscal_year, :fiscal_quarter, :filing_date, :form,
+                    :revenue, :cost_of_revenue, :gross_profit, :operating_expenses,
+                    :operating_income, :net_income, :eps_diluted, :ebitda,
+                    :total_assets, :current_assets, :cash_and_equivalents,
+                    :total_liabilities, :current_liabilities, :long_term_debt,
+                    :total_debt, :stockholders_equity,
+                    :operating_cash_flow, :capital_expenditures, :free_cash_flow,
+                    :investing_cash_flow, :financing_cash_flow, :dividends_paid
+                )
+                ON CONFLICT(ticker, period_end) DO UPDATE SET
+                    fiscal_year = excluded.fiscal_year,
+                    fiscal_quarter = excluded.fiscal_quarter,
+                    filing_date = excluded.filing_date,
+                    form = excluded.form,
+                    revenue = excluded.revenue,
+                    cost_of_revenue = excluded.cost_of_revenue,
+                    gross_profit = excluded.gross_profit,
+                    operating_expenses = excluded.operating_expenses,
+                    operating_income = excluded.operating_income,
+                    net_income = excluded.net_income,
+                    eps_diluted = excluded.eps_diluted,
+                    ebitda = excluded.ebitda,
+                    total_assets = excluded.total_assets,
+                    current_assets = excluded.current_assets,
+                    cash_and_equivalents = excluded.cash_and_equivalents,
+                    total_liabilities = excluded.total_liabilities,
+                    current_liabilities = excluded.current_liabilities,
+                    long_term_debt = excluded.long_term_debt,
+                    total_debt = excluded.total_debt,
+                    stockholders_equity = excluded.stockholders_equity,
+                    operating_cash_flow = excluded.operating_cash_flow,
+                    capital_expenditures = excluded.capital_expenditures,
+                    free_cash_flow = excluded.free_cash_flow,
+                    investing_cash_flow = excluded.investing_cash_flow,
+                    financing_cash_flow = excluded.financing_cash_flow,
+                    dividends_paid = excluded.dividends_paid
+                """,
+                st_copy,
+            )
+
+
+def get_all_quarterly_financials() -> Dict[str, List[Dict[str, Any]]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM quarterly_statements ORDER BY ticker, period_end ASC"
+        ).fetchall()
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        d = dict(r)
+        grouped.setdefault(d["ticker"], []).append(d)
+    return grouped
+
+
+def get_company_quarterly_financials(ticker: str) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM quarterly_statements WHERE ticker = ? ORDER BY period_end ASC",
+            (ticker.upper(),),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def mark_company_error(ticker: str, error_msg: str) -> None:
