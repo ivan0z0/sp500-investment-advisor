@@ -1,0 +1,69 @@
+name: Hourly S&P 500 Financial Sync
+
+on:
+  schedule:
+    # Runs every hour on the hour (UTC)
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_sec_refresh:
+        description: 'Force re-fetch of all SEC EDGAR 10-K filings'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sp500-hourly-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-and-export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore cached SQLite database
+        uses: actions/cache@v4
+        with:
+          path: data/sp500_finance.db
+          key: sp500-db-${{ github.run_id }}
+          restore-keys: |
+            sp500-db-
+
+      - name: Sync S&P 500 SEC EDGAR 10-K & Yahoo Finance
+        run: |
+          HOUR=$(date -u +%H)
+          if [ "${{ inputs.force_sec_refresh }}" = "true" ] || [ "$HOUR" = "06" ]; then
+            echo "Running full SEC EDGAR 10-K + Yahoo Finance refresh..."
+            python -m backend.sync --all --force
+          else
+            echo "Running hourly Yahoo Finance quotes + incremental SEC EDGAR 10-K sync..."
+            python -m backend.sync --all
+          fi
+
+      - name: Export static GitHub Pages dataset
+        run: python -m backend.export_static
+
+      - name: Commit & push updated dashboard data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/
+          if git diff --staged --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "chore: hourly S&P 500 SEC EDGAR & Yahoo Finance refresh"
+            git push
+          fi
