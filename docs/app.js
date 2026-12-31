@@ -1069,6 +1069,7 @@ function CompanyDetailView({
   const [loading, setLoading] = useState(true);
   const [syncingOne, setSyncingOne] = useState(false);
   const [stmtTab, setStmtTab] = useState('income'); // income | balance | cashflow
+  const [periodMode, setPeriodMode] = useState('combined'); // combined | annual | quarterly
   const [error, setError] = useState(null);
   const [showAddPos, setShowAddPos] = useState(false);
   const [posShares, setPosShares] = useState('');
@@ -1118,7 +1119,33 @@ function CompanyDetailView({
   const advisor = data?.advisor;
   const benchmark = data?.sector_benchmark;
   const stmts = data?.statements_3y || [];
+  const quarterlyCurrent = data?.quarterly_current_year || [];
+  const quarterlyRecent = data?.quarterly_recent || [];
   const peers = data?.peers || [];
+
+  const displayColumns = useMemo(() => {
+    const annualCols = stmts.map((s) => ({
+      ...s,
+      _colKey: `FY-${s.fiscal_year}`,
+      _title: `FY ${s.fiscal_year}`,
+      _isQuarterly: false,
+    }));
+    const currentQCols = quarterlyCurrent.map((q) => ({
+      ...q,
+      _colKey: `Q-${q.period_end}`,
+      _title: `${q.fiscal_quarter} ${q.fiscal_year}`,
+      _isQuarterly: true,
+    }));
+    const recentQCols = quarterlyRecent.map((q) => ({
+      ...q,
+      _colKey: `Q-${q.period_end}`,
+      _title: `${q.fiscal_quarter} ${q.fiscal_year}`,
+      _isQuarterly: true,
+    }));
+    if (periodMode === 'annual') return annualCols;
+    if (periodMode === 'quarterly') return recentQCols;
+    return [...annualCols, ...currentQCols];
+  }, [stmts, quarterlyCurrent, quarterlyRecent, periodMode]);
 
   // Chart 1: 3-Year P&L Bar Chart (Revenue, Gross Profit, Operating Income, Net Income)
   const pnlChartConfig = useMemo(() => {
@@ -1570,8 +1597,38 @@ function CompanyDetailView({
               <div class="glass-panel rounded-xl p-5">
                 <h3 class="text-sm font-semibold text-white">Personal Investment Advisor Assessment</h3>
                 <p class="text-xs text-slate-400">
-                  3-year fundamental analysis vs. ${company.sector} sector benchmark
+                  3-year 10-K + current-year 10-Q analysis vs. ${company.sector} sector benchmark
                 </p>
+
+                ${company.latest_quarter_label && html`
+                  <div class="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 sm:grid-cols-4">
+                    <div>
+                      <div class="text-[10px] uppercase tracking-wider text-sky-300/80">Latest 10-Q</div>
+                      <div class="mt-0.5 font-mono text-xs font-bold text-white">${company.latest_quarter_label}</div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] uppercase tracking-wider text-sky-300/80">Q Rev YoY</div>
+                      <div class=${`mt-0.5 font-mono text-xs font-bold tabular-nums ${pctColor(company.q_revenue_yoy)}`}>
+                        ${fmtPct(company.q_revenue_yoy, true)}
+                      </div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] uppercase tracking-wider text-sky-300/80">Q Net Inc YoY</div>
+                      <div class=${`mt-0.5 font-mono text-xs font-bold tabular-nums ${pctColor(company.q_net_income_yoy)}`}>
+                        ${fmtPct(company.q_net_income_yoy, true)}
+                      </div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] uppercase tracking-wider text-sky-300/80">Q Net Margin</div>
+                      <div class=${`mt-0.5 font-mono text-xs font-bold tabular-nums ${pctColor(company.latest_quarter_net_margin)}`}>
+                        ${fmtPct(company.latest_quarter_net_margin)}
+                        ${company.q_margin_delta !== null && company.q_margin_delta !== undefined && html`
+                          <span class="ml-1 text-[10px] opacity-80">(${company.q_margin_delta >= 0 ? '+' : ''}${(company.q_margin_delta * 100).toFixed(1)}pp)</span>
+                        `}
+                      </div>
+                    </div>
+                  </div>
+                `}
 
                 <div class="mt-4 space-y-3">
                   <div>
@@ -1625,33 +1682,60 @@ function CompanyDetailView({
               </div>
             </div>
 
-            <!-- Published 3-Year Financial Statements Table -->
+            <!-- Published Financial Statements Table (3Y 10-K + Current-Year 10-Q) -->
             <div class="glass-panel overflow-hidden rounded-xl">
               <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
                 <div>
-                  <h3 class="text-sm font-semibold text-white">Published 3-Year Financial Statements (SEC 10-K)</h3>
-                  <p class="text-xs text-slate-400">Audited US-GAAP XBRL figures directly from SEC EDGAR</p>
+                  <h3 class="text-sm font-semibold text-white">
+                    Published Financial Statements (3Y SEC 10-K + Current-Year 10-Q)
+                  </h3>
+                  <p class="text-xs text-slate-400">
+                    Audited annual 10-K & latest quarterly 10-Q US-GAAP XBRL figures directly from SEC EDGAR
+                  </p>
                 </div>
-                <div class="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
-                  ${[
-                    ['income', 'P&L / Income Statement'],
-                    ['balance', 'Balance Sheet'],
-                    ['cashflow', 'Cash Flow Statement'],
-                  ].map(
-                    ([k, lbl]) => html`
-                      <button
-                        key=${k}
-                        onClick=${() => setStmtTab(k)}
-                        class=${`rounded-md px-3 py-1.5 font-medium transition ${
-                          stmtTab === k
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        ${lbl}
-                      </button>
-                    `
-                  )}
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
+                    ${[
+                      ['combined', `3Y + Current Q (${quarterlyCurrent.length})`],
+                      ['annual', '3Y Annual (10-K)'],
+                      ['quarterly', `Quarterly (${quarterlyRecent.length})`],
+                    ].map(
+                      ([k, lbl]) => html`
+                        <button
+                          key=${k}
+                          onClick=${() => setPeriodMode(k)}
+                          class=${`rounded-md px-2.5 py-1 font-medium transition ${
+                            periodMode === k
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          ${lbl}
+                        </button>
+                      `
+                    )}
+                  </div>
+                  <div class="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
+                    ${[
+                      ['income', 'P&L / Income'],
+                      ['balance', 'Balance Sheet'],
+                      ['cashflow', 'Cash Flow'],
+                    ].map(
+                      ([k, lbl]) => html`
+                        <button
+                          key=${k}
+                          onClick=${() => setStmtTab(k)}
+                          class=${`rounded-md px-3 py-1 font-medium transition ${
+                            stmtTab === k
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          ${lbl}
+                        </button>
+                      `
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1660,16 +1744,34 @@ function CompanyDetailView({
                   <thead class="bg-slate-900/80 text-slate-400">
                     <tr>
                       <th class="px-5 py-3 text-left font-medium">Line Item</th>
-                      ${stmts.map(
-                        (s) => html`
-                          <th key=${s.fiscal_year} class="px-5 py-3 text-right font-medium">
-                            <div class="font-mono text-sm font-semibold text-white">FY ${s.fiscal_year}</div>
+                      ${displayColumns.map((col, idx) => {
+                        const isFirstQ =
+                          col._isQuarterly && (idx === 0 || !displayColumns[idx - 1]._isQuarterly);
+                        return html`
+                          <th
+                            key=${col._colKey}
+                            class=${`px-4 py-3 text-right font-medium ${
+                              isFirstQ && periodMode === 'combined' ? 'border-l border-sky-500/40 bg-sky-500/5' : col._isQuarterly ? 'bg-sky-500/5' : ''
+                            }`}
+                          >
+                            <div class="flex items-center justify-end gap-1.5">
+                              <span class=${`font-mono text-sm font-semibold ${col._isQuarterly ? 'text-sky-300' : 'text-white'}`}>
+                                ${col._title}
+                              </span>
+                              <span class=${`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                col._isQuarterly
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}>
+                                ${col.form || (col._isQuarterly ? '10-Q' : '10-K')}
+                              </span>
+                            </div>
                             <div class="text-[10px] font-normal text-slate-500">
-                              Ended ${s.period_end || '—'} · ${s.form || '10-K'}
+                              Ended ${col.period_end || '—'}
                             </div>
                           </th>
-                        `
-                      )}
+                        `;
+                      })}
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-800/60">
@@ -1679,13 +1781,17 @@ function CompanyDetailView({
                           <td class=${`px-5 py-2.5 ${row.bold ? 'font-semibold text-white' : row.subtle ? 'italic text-slate-400' : 'text-slate-300'}`}>
                             ${row.label}
                           </td>
-                          ${stmts.map((s) => {
-                            const val = row.calc ? row.calc(s) : s[row.key];
+                          ${displayColumns.map((col, idx) => {
+                            const val = row.calc ? row.calc(col) : col[row.key];
+                            const isFirstQ =
+                              col._isQuarterly && (idx === 0 || !displayColumns[idx - 1]._isQuarterly);
                             return html`
                               <td
-                                key=${s.fiscal_year}
-                                class=${`px-5 py-2.5 text-right font-mono ${
+                                key=${col._colKey}
+                                class=${`px-4 py-2.5 text-right font-mono ${
                                   row.bold ? 'font-semibold text-slate-100' : 'text-slate-300'
+                                } ${
+                                  isFirstQ && periodMode === 'combined' ? 'border-l border-sky-500/30 bg-sky-500/5' : col._isQuarterly ? 'bg-sky-500/5' : ''
                                 }`}
                               >
                                 ${row.fmt(val)}
