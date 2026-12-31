@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import statistics
 from typing import Any, Dict, List, Optional
 
@@ -28,9 +29,44 @@ def _median(values: List[Optional[float]]) -> Optional[float]:
     return float(statistics.median(clean))
 
 
+def _days_between(d1: Optional[str], d2: Optional[str]) -> Optional[int]:
+    if not d1 or not d2:
+        return None
+    try:
+        t1 = datetime.strptime(d1[:10], "%Y-%m-%d")
+        t2 = datetime.strptime(d2[:10], "%Y-%m-%d")
+        return (t2 - t1).days
+    except ValueError:
+        return None
+
+
+def filter_current_year_quarters(
+    annual_statements: List[Dict[str, Any]],
+    quarterly_statements: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Return 10-Q quarterly statements published after the latest annual 10-K period_end
+    (i.e. current fiscal year Q1/Q2/Q3).
+    """
+    if not quarterly_statements:
+        return []
+    ordered_q = sorted(quarterly_statements, key=lambda q: q["period_end"])
+    if not annual_statements:
+        return ordered_q[-3:]
+    latest_annual_end = max(
+        (s.get("period_end") or "" for s in annual_statements),
+        default="",
+    )
+    if not latest_annual_end:
+        return ordered_q[-3:]
+    after = [q for q in ordered_q if (q.get("period_end") or "") > latest_annual_end]
+    return after[-3:]
+
+
 def compute_company_metrics(
     company: Dict[str, Any],
     statements: List[Dict[str, Any]],
+    quarterly_statements: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Compute 3-year Growth & Profitability metrics + Balance Sheet & Cash Flow ratios
@@ -162,6 +198,48 @@ def compute_company_metrics(
         if m_last is not None and m_first is not None:
             margin_trend = m_last - m_first
 
+    # Current-Year Quarterly 10-Q Momentum
+    q_list = sorted(quarterly_statements or [], key=lambda q: q["period_end"])
+    current_yr_q = filter_current_year_quarters(ordered, q_list)
+    latest_q = current_yr_q[-1] if current_yr_q else (q_list[-1] if q_list else None)
+
+    latest_q_label = None
+    latest_q_end = None
+    latest_q_rev = None
+    latest_q_ni = None
+    latest_q_gm = None
+    latest_q_om = None
+    latest_q_nm = None
+    latest_q_fcf = None
+    q_rev_yoy = None
+    q_ni_yoy = None
+    q_margin_delta = None
+
+    if latest_q:
+        latest_q_label = f"{latest_q.get('fiscal_quarter', 'Q')} {latest_q.get('fiscal_year', '')}".strip()
+        latest_q_end = latest_q.get("period_end")
+        latest_q_rev = latest_q.get("revenue")
+        latest_q_ni = latest_q.get("net_income")
+        latest_q_gm = _safe_div(latest_q.get("gross_profit"), latest_q_rev)
+        latest_q_om = _safe_div(latest_q.get("operating_income"), latest_q_rev)
+        latest_q_nm = _safe_div(latest_q_ni, latest_q_rev)
+        latest_q_fcf = latest_q.get("free_cash_flow")
+        if latest_q_nm is not None and net_margin is not None:
+            q_margin_delta = latest_q_nm - net_margin
+
+        # Find prior-year same quarter (~365 days earlier) for YoY comparison
+        prior_same_q = None
+        for cand in q_list:
+            days = _days_between(cand.get("period_end"), latest_q_end)
+            if days is not None and 330 <= days <= 400:
+                prior_same_q = cand
+                break
+        if prior_same_q:
+            if prior_same_q.get("revenue") and prior_same_q["revenue"] > 0 and latest_q_rev is not None:
+                q_rev_yoy = (latest_q_rev - prior_same_q["revenue"]) / abs(prior_same_q["revenue"])
+            if prior_same_q.get("net_income") and prior_same_q["net_income"] != 0 and latest_q_ni is not None:
+                q_ni_yoy = (latest_q_ni - prior_same_q["net_income"]) / abs(prior_same_q["net_income"])
+
     return {
         "ticker": company["ticker"],
         "cik": company.get("cik"),
@@ -222,6 +300,19 @@ def compute_company_metrics(
         "current_ratio": current_ratio,
         "fcf_margin": fcf_margin,
         "ocf_to_net_income": ocf_to_ni,
+        # Current-Year Quarterly 10-Q Momentum
+        "current_year_quarters_count": len(current_yr_q),
+        "latest_quarter_label": latest_q_label,
+        "latest_quarter_end": latest_q_end,
+        "latest_quarter_revenue": latest_q_rev,
+        "latest_quarter_net_income": latest_q_ni,
+        "latest_quarter_gross_margin": latest_q_gm,
+        "latest_quarter_operating_margin": latest_q_om,
+        "latest_quarter_net_margin": latest_q_nm,
+        "latest_quarter_fcf": latest_q_fcf,
+        "q_revenue_yoy": q_rev_yoy,
+        "q_net_income_yoy": q_ni_yoy,
+        "q_margin_delta": q_margin_delta,
     }
 
 
@@ -335,7 +426,56 @@ def build_advisor_insights(
     if dte is not None and dte > 2.5:
         watchouts.append(f"Elevated financial leverage (Debt/Equity of {dte:.2f}x) — check interest coverage.")
 
-    # 6. Valuation Context vs Sector Benchmark
+    # 6. Current-Year Quarterly Momentum (SEC 10-Q)
+    q_label = metrics.get("latest_quarter_label")
+    q_rev_yoy = metrics.get("q_revenue_yoy")
+    q_ni_yoy = metrics.get("q_net_income_yoy")
+    q_nm = metrics.get("latest_quarter_net_margin")
+    q_m_delta = metrics.get("q_margin_delta")
+
+    if q_label and (q_rev_yoy is not None or q_m_delta is not None):
+        max_points += 15
+        q_pts = 8  # neutral baseline
+        if q_rev_yoy is not None:
+            if q_rev_yoy >= 0.12:
+                q_pts += 5
+                strengths.insert(
+                    0,
+                    f"Strong recent momentum ({q_label} 10-Q): quarterly revenue grew +{q_rev_yoy*100:.1f}% YoY.",
+                )
+            elif q_rev_yoy >= 0.04:
+                q_pts += 3
+                strengths.insert(
+                    0,
+                    f"Steady recent momentum ({q_label} 10-Q): quarterly revenue grew +{q_rev_yoy*100:.1f}% YoY.",
+                )
+            elif q_rev_yoy < -0.02:
+                q_pts -= 5
+                watchouts.insert(
+                    0,
+                    f"Recent top-line slowdown ({q_label} 10-Q): quarterly revenue fell {q_rev_yoy*100:.1f}% YoY.",
+                )
+        if q_m_delta is not None and q_nm is not None:
+            if q_m_delta >= 0.02:
+                q_pts += 2
+                strengths.insert(
+                    1 if strengths else 0,
+                    f"Quarterly profitability expanding ({q_label}): net margin reached {q_nm*100:.1f}% (+{q_m_delta*100:.1f}pp vs. FY).",
+                )
+            elif q_m_delta <= -0.025:
+                q_pts -= 3
+                watchouts.insert(
+                    1 if watchouts else 0,
+                    f"Recent margin pressure ({q_label}): net margin dipped to {q_nm*100:.1f}% ({q_m_delta*100:.1f}pp vs. FY).",
+                )
+        if q_ni_yoy is not None and q_ni_yoy <= -0.20:
+            watchouts.insert(
+                0,
+                f"Quarterly earnings contraction ({q_label} 10-Q): net income fell {q_ni_yoy*100:.1f}% YoY.",
+            )
+        score_points += max(0, min(15, q_pts))
+
+    # 7. Valuation Context vs Sector Benchmark
     pe = metrics.get("pe_ratio")
     ev_eb = metrics.get("ev_ebitda")
     sec_pe = (sector_benchmark or {}).get("median_pe")
@@ -375,8 +515,8 @@ def build_advisor_insights(
     return {
         "advisor_score": normalized_score,
         "stance": stance,
-        "strengths": strengths[:4],
-        "watchouts": watchouts[:4],
+        "strengths": strengths[:5],
+        "watchouts": watchouts[:5],
     }
 
 
