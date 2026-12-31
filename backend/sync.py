@@ -10,7 +10,11 @@ import httpx
 
 from backend import database as db
 from backend.market_data import fetch_sp500_constituents, fetch_yahoo_quotes_batch
-from backend.sec_edgar import SEC_HEADERS, fetch_company_financials_from_sec, fetch_sec_ticker_to_cik
+from backend.sec_edgar import (
+    SEC_HEADERS,
+    fetch_company_all_financials_from_sec,
+    fetch_sec_ticker_to_cik,
+)
 
 
 def _utc_now() -> str:
@@ -163,10 +167,14 @@ class SyncManager:
                 try:
                     if not cik:
                         raise ValueError("Missing SEC CIK")
-                    stmts = fetch_company_financials_from_sec(cik, client=client, years_limit=4)
+                    stmts, q_stmts = fetch_company_all_financials_from_sec(
+                        cik, client=client, years_limit=4, quarters_limit=8
+                    )
                     if not stmts:
                         raise ValueError("No annual 10-K XBRL facts found")
                     db.upsert_financial_statements(ticker, stmts, _utc_now())
+                    if q_stmts:
+                        db.upsert_quarterly_statements(ticker, q_stmts)
                 except Exception as exc:
                     errors += 1
                     db.mark_company_error(ticker, str(exc))
@@ -218,13 +226,20 @@ def sync_single_company(ticker: str) -> Dict[str, Any]:
     if not cik:
         raise ValueError(f"No SEC CIK found for {ticker}")
 
-    stmts = fetch_company_financials_from_sec(cik, years_limit=4)
+    stmts, q_stmts = fetch_company_all_financials_from_sec(cik, years_limit=4, quarters_limit=8)
     if stmts:
         db.upsert_financial_statements(comp["ticker"], stmts, _utc_now())
+    if q_stmts:
+        db.upsert_quarterly_statements(comp["ticker"], q_stmts)
     quotes = fetch_yahoo_quotes_batch([comp["ticker"]])
     if quotes:
         db.update_market_quotes(quotes, _utc_now())
-    return {"ticker": comp["ticker"], "statements_synced": len(stmts), "quote_updated": bool(quotes)}
+    return {
+        "ticker": comp["ticker"],
+        "statements_synced": len(stmts),
+        "quarterly_synced": len(q_stmts),
+        "quote_updated": bool(quotes),
+    }
 
 
 sync_manager = SyncManager()
