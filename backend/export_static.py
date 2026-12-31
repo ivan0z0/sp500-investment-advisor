@@ -6,7 +6,12 @@ from pathlib import Path
 from typing import Any, Dict
 
 from backend import database as db
-from backend.analytics import build_advisor_insights, build_sector_summaries, compute_company_metrics
+from backend.analytics import (
+    build_advisor_insights,
+    build_sector_summaries,
+    compute_company_metrics,
+    filter_current_year_quarters,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -47,7 +52,11 @@ def export_static_site() -> Dict[str, Any]:
     # 2. Load full enriched dataset from SQLite
     companies_raw = db.get_all_companies()
     all_fin = db.get_all_financials()
-    metrics_list = [compute_company_metrics(c, all_fin.get(c["ticker"], [])) for c in companies_raw]
+    all_q = db.get_all_quarterly_financials()
+    metrics_list = [
+        compute_company_metrics(c, all_fin.get(c["ticker"], []), all_q.get(c["ticker"], []))
+        for c in companies_raw
+    ]
     sectors = build_sector_summaries(metrics_list)
     sector_map = {s["sector"]: s for s in sectors}
 
@@ -112,6 +121,8 @@ def export_static_site() -> Dict[str, Any]:
         tk = cm["ticker"]
         stmts = sorted(all_fin.get(tk, []), key=lambda s: s["fiscal_year"])
         last_3 = stmts[-3:] if len(stmts) >= 3 else stmts
+        q_stmts = sorted(all_q.get(tk, []), key=lambda q: q["period_end"])
+        current_yr_q = filter_current_year_quarters(stmts, q_stmts)
         peers = [p for p in by_sector.get(cm["sector"], []) if p["ticker"] != tk][:6]
 
         detail_payload = {
@@ -120,6 +131,8 @@ def export_static_site() -> Dict[str, Any]:
             "sector_benchmark": sector_map.get(cm["sector"]),
             "statements_3y": last_3,
             "statements_all": stmts,
+            "quarterly_current_year": current_yr_q,
+            "quarterly_recent": q_stmts[-4:],
             "peers": peers,
         }
         _write_json(DETAILS_OUT_DIR / f"{tk}.json", detail_payload)
