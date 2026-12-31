@@ -1,0 +1,41 @@
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #0a0f1a;
+  background-image:
+    radial-gradient(at 15% 0%, rgba(16, 185, 129, 0.08) 0px, transparent 50%),
+    radial-gradient(at 85% 0%, rgba(59, 130, 246, 0.08) 0px, transparent 50%);
+  min-height: 100vh;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0d1322;
+}
+::-webkit-scrollbar-thumb {
+  background: #273449;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3b4d6b;
+}
+
+.glass-panel {
+  background: rgba(17, 24, 39, 0.82);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(51, 65, 85, 0.55);
+}
+
+.table-row-hover:hover {
+  background-color: rgba(30, 41, 59, 0.65);
+}
